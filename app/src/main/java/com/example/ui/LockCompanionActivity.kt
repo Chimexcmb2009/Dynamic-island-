@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.app.KeyguardManager
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,9 +42,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -49,8 +54,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.CameraAnchor
 import com.example.data.DeviceTelemetryMonitor
+import com.example.overlay.CameraPositionEngine
 import com.example.overlay.IslandStateBridge
 import com.example.ui.components.DynamicIslandPill
 import com.example.ui.components.IosStatusBarRow
@@ -62,8 +67,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Full-screen OLED lock-screen-visible companion display showing Aura Island,
- * the iOS-style status bar, and Face ID unlock animation.
+ * Full-screen OLED lock-screen-visible companion display (uses legitimate
+ * showWhenLocked / turnScreenOn APIs without compromising authentication).
  */
 class LockCompanionActivity : ComponentActivity() {
 
@@ -71,10 +76,19 @@ class LockCompanionActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.statusBars())
         }
+
+        val metrics = CameraPositionEngine.measureFromWindowManager(this, windowManager)
+        IslandStateBridge.updateCutoutMetrics(metrics)
 
         setContent {
             AuraIslandTheme {
@@ -86,12 +100,29 @@ class LockCompanionActivity : ComponentActivity() {
 
                 val settings by IslandStateBridge.latestSettings.collectAsState()
                 val telemetry by monitor.telemetry.collectAsState()
+                val cutoutMetrics by IslandStateBridge.latestCutoutMetrics.collectAsState()
                 val mode by IslandStateBridge.activeMode.collectAsState()
                 val expanded by IslandStateBridge.isExpanded.collectAsState()
                 val unlockTrigger by IslandStateBridge.unlockTrigger.collectAsState()
                 val timerSeconds by IslandStateBridge.timerSeconds.collectAsState()
                 val timerRunning by IslandStateBridge.isTimerRunning.collectAsState()
+                val stopwatchSeconds by IslandStateBridge.stopwatchSeconds.collectAsState()
+                val stopwatchRunning by IslandStateBridge.isStopwatchRunning.collectAsState()
+                val recordingSeconds by IslandStateBridge.recordingSeconds.collectAsState()
+                val bluetoothLabel by IslandStateBridge.bluetoothLabel.collectAsState()
+                val notificationPayload by IslandStateBridge.notificationPayload.collectAsState()
+                val callAccepted by IslandStateBridge.callAccepted.collectAsState()
                 val musicPlaying by IslandStateBridge.isMusicDemoPlaying.collectAsState()
+
+                val density = LocalDensity.current.density
+                val (targetW, targetH) = IslandStateBridge.targetPillSizeDp(settings, mode, expanded)
+                val resolved = CameraPositionEngine.resolveOverlayLayout(
+                    metrics = cutoutMetrics,
+                    settings = settings,
+                    targetWidthDp = targetW,
+                    targetHeightDp = targetH,
+                    densityOverride = density,
+                )
 
                 val previewPainter = if (LocalInspectionMode.current) {
                     painterResource(R.drawable.img_aura_backdrop_1798413531235)
@@ -121,20 +152,14 @@ class LockCompanionActivity : ComponentActivity() {
                             )
                     )
 
-                    // Top iOS status bar strip
+                    // Single clean iOS-style status bar (native bar is hidden inside LockCompanionActivity)
                     IosStatusBarRow(
                         telemetry = telemetry,
                         settings = settings,
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
 
-                    // Dynamic Island pinned to cutout position
-                    val align = when (settings.anchor) {
-                        CameraAnchor.LEFT -> Alignment.TopStart
-                        CameraAnchor.CENTER -> Alignment.TopCenter
-                        CameraAnchor.RIGHT -> Alignment.TopEnd
-                    }
-                    val sidePad = if (settings.anchor == CameraAnchor.CENTER) 0.dp else 14.dp
+                    // Camera-centered Dynamic Island using real DisplayCutout coordinates
                     DynamicIslandPill(
                         settings = settings,
                         telemetry = telemetry,
@@ -143,43 +168,61 @@ class LockCompanionActivity : ComponentActivity() {
                         unlockTrigger = unlockTrigger,
                         timerSeconds = timerSeconds,
                         isTimerRunning = timerRunning,
+                        stopwatchSeconds = stopwatchSeconds,
+                        isStopwatchRunning = stopwatchRunning,
+                        recordingSeconds = recordingSeconds,
+                        bluetoothLabel = bluetoothLabel,
+                        notificationPayload = notificationPayload,
+                        callAccepted = callAccepted,
                         isMusicPlaying = musicPlaying,
                         onToggleExpand = { IslandStateBridge.toggleExpanded() },
                         onToggleMusicPlay = { IslandStateBridge.toggleMusicPlaying() },
                         onToggleTimer = { IslandStateBridge.toggleTimerRunning() },
                         onResetTimer = { IslandStateBridge.resetTimer() },
+                        onToggleStopwatch = { IslandStateBridge.toggleStopwatchRunning() },
+                        onResetStopwatch = { IslandStateBridge.resetStopwatch() },
+                        onAcceptCall = { IslandStateBridge.acceptCall() },
+                        onEndCall = { IslandStateBridge.endCall() },
+                        onStopRecording = { IslandStateBridge.stopRecording() },
                         modifier = Modifier
-                            .align(align)
-                            .padding(horizontal = sidePad)
-                            .offset(x = settings.offsetXDp.dp, y = settings.offsetYDp.dp),
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(resolved.windowLeftPx, resolved.windowTopPx) },
                     )
 
-                    // Centerpiece lock-screen clock
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 112.dp),
+                            .padding(top = 118.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (telemetry.dateLabel.isNotBlank()) {
+                            Text(
+                                text = telemetry.dateLabel,
+                                color = TextPrimary.copy(alpha = 0.85f),
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 18.sp,
+                            )
+                        }
                         Text(
-                            text = telemetry.dateLabel,
-                            color = TextPrimary.copy(alpha = 0.85f),
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 18.sp,
-                        )
-                        Text(
-                            text = if (settings.use24HourClock) telemetry.clock24Text else telemetry.clockText,
+                            text = (if (settings.use24HourClock) telemetry.clock24Text else telemetry.clockText)
+                                .ifBlank { "--:--" },
                             color = TextPrimary,
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 92.sp,
-                            lineHeight = 96.sp,
+                            fontSize = 90.sp,
+                            lineHeight = 94.sp,
                             letterSpacing = (-3).sp,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (telemetry.isKeyguardLocked) "Locked • Companion AOD View" else "Unlocked • Companion View",
+                            color = TextSecondary.copy(alpha = 0.88f),
+                            fontFamily = BodyFontFamily,
+                            fontSize = 12.sp,
                         )
                     }
 
-                    // Bottom lock-screen action bar
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -192,7 +235,14 @@ class LockCompanionActivity : ComponentActivity() {
                         Button(
                             onClick = {
                                 IslandStateBridge.triggerFaceIdUnlock(expandBriefly = true)
-                                IslandStateBridge.performCrispHaptic(this@LockCompanionActivity, settings.hapticFeedback)
+                                IslandStateBridge.performCrispHaptic(
+                                    this@LockCompanionActivity,
+                                    settings.hapticFeedback,
+                                )
+                                val km = getSystemService(KeyguardManager::class.java)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km?.isKeyguardLocked == true) {
+                                    km.requestDismissKeyguard(this@LockCompanionActivity, null)
+                                }
                             },
                             shape = RoundedCornerShape(26.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -201,14 +251,10 @@ class LockCompanionActivity : ComponentActivity() {
                             ),
                             modifier = Modifier.height(50.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Face,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            Icon(Icons.Rounded.Face, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.size(8.dp))
                             Text(
-                                text = "Trigger Face ID",
+                                text = "Face ID Unlock",
                                 fontFamily = BodyFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -223,7 +269,7 @@ class LockCompanionActivity : ComponentActivity() {
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close lock screen preview",
+                                contentDescription = "Close lock screen view",
                                 tint = TextPrimary,
                             )
                         }

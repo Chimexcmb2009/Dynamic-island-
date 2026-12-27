@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Core permissions for persistent non-root Dynamic Island overlay -->
+    <!-- Legitimate non-root permissions for persistent Dynamic Island overlay -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -21,45 +21,67 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
 
+        <!-- Main Configuration / Settings Activity (always exported for recovery & Activity Launcher) -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.MyApplication">
+            android:configChanges="orientation|screenSize|screenLayout|density|smallestScreenSize"
+            android:theme="@style/Theme.MyApplication" />
+
+        <!-- Toggleable home-screen launcher alias (users can hide icon in Setup once configured) -->
+        <activity-alias
+            android:name=".LauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
-        <!-- Direct launch shortcut compatible with Activity Launcher tools -->
+        <!-- Direct background start entrypoint for Activity Launcher tools -->
         <activity
             android:name=".overlay.LaunchIslandActivity"
             android:exported="true"
-            android:label="@string/launcher_start_island"
+            android:label="Start Aura Island"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/Theme.AuraTrampoline" />
 
-        <!-- Lock-screen-visible companion display for testing & AOD-style island view -->
+        <!-- Direct stop entrypoint for Activity Launcher / automation -->
+        <activity
+            android:name=".overlay.StopIslandActivity"
+            android:exported="true"
+            android:label="Stop Aura Island"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.AuraTrampoline" />
+
+        <!-- Lock-screen-visible AOD companion display -->
         <activity
             android:name=".ui.LockCompanionActivity"
-            android:exported="false"
-            android:label="@string/app_name"
+            android:exported="true"
+            android:label="Aura Island Lock View"
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|screenLayout|density|smallestScreenSize"
             android:theme="@style/Theme.MyApplication" />
 
-        <!-- Persistent foreground overlay service (non-root) -->
+        <!-- Persistent single-instance foreground overlay service (Android 14–16 compliant) -->
         <service
             android:name=".overlay.IslandOverlayService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Persistent user-enabled Dynamic Island camera cutout overlay and status bar indicator displayed while the screen is on." />
+                android:value="Persistent user-enabled Dynamic Island camera cutout overlay and live status pill while the screen is on." />
         </service>
 
         <!-- Restarts island after reboot only if user previously enabled auto-start -->

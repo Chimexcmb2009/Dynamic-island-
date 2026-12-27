@@ -21,20 +21,29 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LockClock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -52,14 +61,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DeviceTelemetry
 import com.example.data.IslandActivityMode
+import com.example.data.IslandNotificationPayload
 import com.example.data.IslandSettings
 import com.example.ui.components.PhonePreviewStage
 import com.example.ui.theme.AmberGlow
 import com.example.ui.theme.AzureAccent
 import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.BorderHairline
+import com.example.ui.theme.CoralPulse
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EmeraldUnlock
+import com.example.ui.theme.IndigoPulse
 import com.example.ui.theme.PureOled
 import com.example.ui.theme.SurfaceCharcoal
 import com.example.ui.theme.SurfaceElevated
@@ -77,14 +89,26 @@ fun HomeStudioScreen(
     unlockTrigger: Int,
     timerSeconds: Int,
     isTimerRunning: Boolean,
+    stopwatchSeconds: Int,
+    isStopwatchRunning: Boolean,
+    recordingSeconds: Int,
+    bluetoothLabel: String,
+    notificationPayload: IslandNotificationPayload,
+    callAccepted: Boolean,
     isMusicPlaying: Boolean,
     onToggleIsland: () -> Unit,
+    onRestartIsland: () -> Unit,
     onOpenLockPreview: () -> Unit,
     onTriggerMode: (IslandActivityMode) -> Unit,
     onToggleExpand: () -> Unit,
     onToggleMusicPlay: () -> Unit,
     onToggleTimer: () -> Unit,
     onResetTimer: () -> Unit,
+    onToggleStopwatch: () -> Unit,
+    onResetStopwatch: () -> Unit,
+    onAcceptCall: () -> Unit,
+    onEndCall: () -> Unit,
+    onStopRecording: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -92,7 +116,6 @@ fun HomeStudioScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Header with crisp status pill
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -106,7 +129,7 @@ fun HomeStudioScreen(
                         color = TextPrimary,
                     )
                     Text(
-                        text = "Front camera pill & status bar",
+                        text = "${telemetry.keyguardPhase.label} • ${settings.statusBarMode.label}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -115,7 +138,7 @@ fun HomeStudioScreen(
                 val (badgeLabel, badgeColor) = when {
                     !hasOverlayPermission -> "Overlay Off" to AmberGlow
                     isServiceRunning -> "Active" to EmeraldUnlock
-                    else -> "Paused" to TextSecondary
+                    else -> "Stopped" to TextSecondary
                 }
 
                 Row(
@@ -144,7 +167,6 @@ fun HomeStudioScreen(
             }
         }
 
-        // Interactive smartphone preview stage
         item {
             PhonePreviewStage(
                 settings = settings,
@@ -154,16 +176,26 @@ fun HomeStudioScreen(
                 unlockTrigger = unlockTrigger,
                 timerSeconds = timerSeconds,
                 isTimerRunning = isTimerRunning,
+                stopwatchSeconds = stopwatchSeconds,
+                isStopwatchRunning = isStopwatchRunning,
+                recordingSeconds = recordingSeconds,
+                bluetoothLabel = bluetoothLabel,
+                notificationPayload = notificationPayload,
+                callAccepted = callAccepted,
                 isMusicPlaying = isMusicPlaying,
                 onToggleExpand = onToggleExpand,
                 onToggleMusicPlay = onToggleMusicPlay,
                 onToggleTimer = onToggleTimer,
                 onResetTimer = onResetTimer,
-                previewHeight = 256.dp,
+                onToggleStopwatch = onToggleStopwatch,
+                onResetStopwatch = onResetStopwatch,
+                onAcceptCall = onAcceptCall,
+                onEndCall = onEndCall,
+                onStopRecording = onStopRecording,
+                previewHeight = 250.dp,
             )
         }
 
-        // Primary action card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -188,9 +220,9 @@ fun HomeStudioScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = when {
-                                !hasOverlayPermission -> "Allow Display Over Other Apps to pin Aura Island over your front camera."
-                                isServiceRunning -> "Pinned and running. Locks onto your camera cutout while the screen is on."
-                                else -> "Ready to stick to your front camera side with zero root access."
+                                !hasOverlayPermission -> "Allow Display Over Other Apps to pin Aura Island directly over your camera hole."
+                                isServiceRunning -> "Running in foreground with zero duplicate status bar overlap in Island Only mode."
+                                else -> "Ready to launch in the background without keeping this screen open."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
@@ -198,7 +230,8 @@ fun HomeStudioScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
                                 onClick = onToggleIsland,
@@ -229,13 +262,31 @@ fun HomeStudioScreen(
                                 Text(
                                     text = when {
                                         !hasOverlayPermission -> "Grant Overlay"
-                                        isServiceRunning -> "Pause Island"
-                                        else -> "Enable Island"
+                                        isServiceRunning -> "Stop Island"
+                                        else -> "Start Island"
                                     },
                                     fontFamily = DisplayFontFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp,
                                 )
+                            }
+
+                            if (isServiceRunning) {
+                                IconButton(
+                                    onClick = onRestartIsland,
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(SurfaceElevated)
+                                        .border(0.75.dp, BorderHairline, RoundedCornerShape(16.dp))
+                                        .testTag("restart_island_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Restart overlay service",
+                                        tint = TextPrimary,
+                                    )
+                                }
                             }
 
                             OutlinedButton(
@@ -247,17 +298,17 @@ fun HomeStudioScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.LockClock,
-                                    contentDescription = "Preview lock screen",
+                                    contentDescription = "Lock screen companion",
                                     tint = TextPrimary,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "Lock View",
                                     color = TextPrimary,
                                     fontFamily = BodyFontFamily,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                 )
                             }
                         }
@@ -266,11 +317,11 @@ fun HomeStudioScreen(
             }
         }
 
-        // Interactive live activity triggers
+        // All 12 Dynamic Island states
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Live Activities",
+                    text = "Dynamic Island States (12)",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                 )
@@ -278,14 +329,19 @@ fun HomeStudioScreen(
                 val itemsList = listOf(
                     TriggerChipSpec(IslandActivityMode.UNLOCKING, "Face ID", Icons.Rounded.Face, EmeraldUnlock),
                     TriggerChipSpec(IslandActivityMode.CHARGING, "Charge", Icons.Rounded.Bolt, EmeraldUnlock),
+                    TriggerChipSpec(IslandActivityMode.BATTERY_LOW, "Low Bat", Icons.Rounded.BatteryAlert, CoralPulse),
                     TriggerChipSpec(IslandActivityMode.MUSIC, "Music", Icons.Rounded.GraphicEq, AzureAccent),
+                    TriggerChipSpec(IslandActivityMode.CALL, "Call", Icons.Rounded.Call, EmeraldUnlock),
                     TriggerChipSpec(IslandActivityMode.TIMER, "Timer", Icons.Rounded.Timer, AmberGlow),
+                    TriggerChipSpec(IslandActivityMode.STOPWATCH, "Stopwatch", Icons.Rounded.TimerOff, IndigoPulse),
+                    TriggerChipSpec(IslandActivityMode.VOLUME, "Volume", Icons.AutoMirrored.Rounded.VolumeUp, AzureAccent),
+                    TriggerChipSpec(IslandActivityMode.BLUETOOTH, "Bluetooth", Icons.Rounded.BluetoothConnected, AzureAccent),
+                    TriggerChipSpec(IslandActivityMode.SCREEN_RECORDING, "Recording", Icons.Rounded.FiberManualRecord, CoralPulse),
+                    TriggerChipSpec(IslandActivityMode.NOTIFICATION, "Alert", Icons.Rounded.NotificationsActive, TextPrimary),
                     TriggerChipSpec(IslandActivityMode.IDLE, "Idle", Icons.Rounded.RadioButtonUnchecked, TextSecondary),
                 )
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(itemsList) { chip ->
                         val selected = mode == chip.mode
                         Row(
@@ -302,21 +358,21 @@ fun HomeStudioScreen(
                                 )
                                 .testTag("trigger_${chip.mode.name.lowercase()}")
                                 .clickable { onTriggerMode(chip.mode) }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 imageVector = chip.icon,
                                 contentDescription = null,
                                 tint = if (selected) chip.accent else TextSecondary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                             Text(
                                 text = chip.label,
                                 fontFamily = BodyFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 color = if (selected) TextPrimary else TextSecondary,
                             )
                         }
@@ -325,11 +381,11 @@ fun HomeStudioScreen(
             }
         }
 
-        // Live device telemetry tiles
+        // Real live telemetry (zero fake numbers)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Live Status Readings",
+                    text = "Real Device Telemetry",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                 )
@@ -340,26 +396,35 @@ fun HomeStudioScreen(
                 ) {
                     TelemetryTile(
                         title = "Battery",
-                        value = "${telemetry.batteryLevel}%",
-                        subtitle = if (telemetry.isCharging) "Charging" else "Discharging",
+                        value = if (telemetry.hasBatteryReading) "${telemetry.batteryLevel}%" else "—",
+                        subtitle = when {
+                            !telemetry.hasBatteryReading -> "Waiting"
+                            telemetry.isCharging -> "Charging"
+                            telemetry.isPowerSaveMode -> "Saver"
+                            else -> "Normal"
+                        },
                         icon = Icons.Rounded.BatteryChargingFull,
-                        accent = if (telemetry.isCharging) EmeraldUnlock else TextPrimary,
+                        accent = if (telemetry.isCharging) EmeraldUnlock else if (telemetry.isBatteryLow) CoralPulse else TextPrimary,
                         modifier = Modifier.weight(1f),
                     )
                     TelemetryTile(
                         title = "Wi-Fi",
                         value = if (telemetry.isWifiConnected) "${telemetry.wifiBars}/3" else "Off",
-                        subtitle = if (telemetry.isWifiConnected) "Connected" else "Cellular",
+                        subtitle = when {
+                            telemetry.wifiValidated -> "Online"
+                            telemetry.isWifiConnected -> "Connected"
+                            else -> "Disconnected"
+                        },
                         icon = Icons.Rounded.Wifi,
                         accent = if (telemetry.isWifiConnected) AzureAccent else TextSecondary,
                         modifier = Modifier.weight(1f),
                     )
                     TelemetryTile(
-                        title = "Signal",
+                        title = "Network",
                         value = "${telemetry.cellularBars}/4",
                         subtitle = telemetry.networkLabel,
                         icon = Icons.Rounded.SignalCellularAlt,
-                        accent = TextPrimary,
+                        accent = if (telemetry.isCellularConnected || telemetry.cellularBars > 0) TextPrimary else TextSecondary,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -397,12 +462,7 @@ private fun TelemetryTile(
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp),
-            )
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Text(
                 text = value,
                 fontFamily = DisplayFontFamily,

@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -33,13 +36,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DeviceTelemetry
 import com.example.data.IslandSettings
+import com.example.data.StatusBarMode
 import com.example.data.StatusBarTheme
 import com.example.ui.components.IosStatusBarRow
+import com.example.ui.theme.AmberGlow
 import com.example.ui.theme.AzureAccent
 import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.BorderHairline
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.EmeraldUnlock
-import com.example.ui.theme.PureOled
 import com.example.ui.theme.SurfaceCharcoal
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
@@ -60,19 +65,97 @@ fun StatusBarScreen(
         item {
             Column {
                 Text(
-                    text = "Status Bar",
+                    text = "Status Bar & Events",
                     style = MaterialTheme.typography.displaySmall,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "iOS-style signal, Wi-Fi, battery & animations",
+                    text = "Zero-overlap presentation modes & real triggers",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
             }
         }
 
-        // Live isolated status bar preview strip
+        // Honest 3-mode status bar presentation picker
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SurfaceCharcoal,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Overlay Presentation Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                    )
+
+                    StatusBarMode.entries.forEach { barMode ->
+                        val selected = settings.statusBarMode == barMode
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) AzureAccent.copy(alpha = 0.18f) else SurfaceElevated
+                                )
+                                .border(
+                                    width = if (selected) 1.dp else 0.75.dp,
+                                    color = if (selected) AzureAccent else BorderHairline,
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .testTag("status_mode_${barMode.name.lowercase()}")
+                                .clickable { onUpdateSettings { it.copy(statusBarMode = barMode) } }
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = barMode.label + if (barMode == StatusBarMode.ISLAND_ONLY) " (Recommended)" else "",
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = if (selected) TextPrimary else TextSecondary,
+                            )
+                            Text(
+                                text = barMode.description,
+                                fontFamily = BodyFontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+
+                    if (settings.statusBarMode == StatusBarMode.FULL_IOS_BAR) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AmberGlow.copy(alpha = 0.14f))
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberGlow, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Full Bar draws over the top edge. Non-root Android 16 cannot remove the native SystemUI bar underneath.",
+                                fontFamily = BodyFontFamily,
+                                fontSize = 11.sp,
+                                color = AmberGlow,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Isolated preview of iOS status bar icons (real readings)
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -105,17 +188,14 @@ fun StatusBarScreen(
                     modifier = Modifier
                         .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Bar Appearance",
+                        text = "Bar Theme (Lock View & Full Bar)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusBarTheme.entries.take(2).forEach { style ->
                             ThemeOptionPill(
                                 label = style.label,
@@ -125,10 +205,7 @@ fun StatusBarScreen(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusBarTheme.entries.drop(2).forEach { style ->
                             ThemeOptionPill(
                                 label = style.label,
@@ -142,7 +219,7 @@ fun StatusBarScreen(
             }
         }
 
-        // Status bar display switches
+        // Event-driven triggers
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -154,92 +231,27 @@ fun StatusBarScreen(
                         .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
                         .padding(vertical = 4.dp),
                 ) {
-                    ToggleSettingRow(
-                        title = "Show iOS Status Bar Overlay",
-                        subtitle = "Displays crisp clock, signal, Wi-Fi & battery capsule",
-                        checked = settings.showIosStatusBar,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(showIosStatusBar = v) } },
-                        testTag = "switch_ios_status_bar",
-                    )
+                    ToggleSettingRow("Battery % Inside Capsule", "Uses real BatteryManager readings", settings.showBatteryPercent, { v -> onUpdateSettings { it.copy(showBatteryPercent = v) } }, "switch_battery_percent")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Battery % Inside Capsule",
-                        subtitle = "Shows live percentage inside the rounded battery icon",
-                        checked = settings.showBatteryPercent,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(showBatteryPercent = v) } },
-                        testTag = "switch_battery_percent",
-                    )
+                    ToggleSettingRow("24-Hour Clock", "Switch between 12h and 24h time", settings.use24HourClock, { v -> onUpdateSettings { it.copy(use24HourClock = v) } }, "switch_24h_clock")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "24-Hour Clock Format",
-                        subtitle = "Switch between 9:41 and 21:41",
-                        checked = settings.use24HourClock,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(use24HourClock = v) } },
-                        testTag = "switch_24h_clock",
-                    )
+                    ToggleSettingRow("Face ID Unlock Animation", "Reacts to real Keyguard unlock events", settings.animateOnUnlock, { v -> onUpdateSettings { it.copy(animateOnUnlock = v) } }, "switch_unlock_anim")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Show 5G / LTE Badge",
-                        subtitle = "Visible when connected over cellular data",
-                        checked = settings.showNetworkBadge,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(showNetworkBadge = v) } },
-                        testTag = "switch_network_badge",
-                    )
-                }
-            }
-        }
-
-        // Behavior & animations group
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = SurfaceCharcoal,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
-                        .padding(vertical = 4.dp),
-                ) {
-                    ToggleSettingRow(
-                        title = "Face ID Unlock Animation",
-                        subtitle = "Plays scan-to-unlock animation when device unlocks",
-                        checked = settings.animateOnUnlock,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(animateOnUnlock = v) } },
-                        testTag = "switch_unlock_anim",
-                    )
+                    ToggleSettingRow("Charging Pulse", "Reacts when power connects", settings.animateOnCharging, { v -> onUpdateSettings { it.copy(animateOnCharging = v) } }, "switch_charging_anim")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Charging Pulse Animation",
-                        subtitle = "Expands with live % when a charger connects",
-                        checked = settings.animateOnCharging,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(animateOnCharging = v) } },
-                        testTag = "switch_charging_anim",
-                    )
+                    ToggleSettingRow("Low Battery Warning", "Alerts on ACTION_BATTERY_LOW", settings.animateOnBatteryLow, { v -> onUpdateSettings { it.copy(animateOnBatteryLow = v) } }, "switch_low_bat_anim")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Mirror Active Media",
-                        subtitle = "Shows waveform bar automatically while audio plays",
-                        checked = settings.mirrorMusicPlayback,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(mirrorMusicPlayback = v) } },
-                        testTag = "switch_mirror_media",
-                    )
+                    ToggleSettingRow("Volume Change Pill", "Reacts to hardware volume presses", settings.animateOnVolume, { v -> onUpdateSettings { it.copy(animateOnVolume = v) } }, "switch_volume_anim")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Haptic Feedback",
-                        subtitle = "Subtle tactile click on expand & unlock",
-                        checked = settings.hapticFeedback,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(hapticFeedback = v) } },
-                        testTag = "switch_haptics",
-                    )
+                    ToggleSettingRow("Bluetooth Connect Pill", "Reacts to Bluetooth audio ACL events", settings.animateOnBluetooth, { v -> onUpdateSettings { it.copy(animateOnBluetooth = v) } }, "switch_bt_anim")
                     RowDivider()
-                    ToggleSettingRow(
-                        title = "Keep Active After Reboot",
-                        subtitle = "Automatically restarts Aura Island on boot",
-                        checked = settings.autoStartOnBoot,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(autoStartOnBoot = v) } },
-                        testTag = "switch_auto_boot",
-                    )
+                    ToggleSettingRow("Mirror Audio Playback", "Shows waveform when audio plays", settings.mirrorMusicPlayback, { v -> onUpdateSettings { it.copy(mirrorMusicPlayback = v) } }, "switch_mirror_media")
+                    RowDivider()
+                    ToggleSettingRow("XOS Coexistence Mode", "Prevents wide overlay collision with XOS bar", settings.xosCoexistenceMode, { v -> onUpdateSettings { it.copy(xosCoexistenceMode = v) } }, "switch_xos_coexist")
+                    RowDivider()
+                    ToggleSettingRow("Haptic Feedback", "Tactile click on expand & unlock", settings.hapticFeedback, { v -> onUpdateSettings { it.copy(hapticFeedback = v) } }, "switch_haptics")
+                    RowDivider()
+                    ToggleSettingRow("Restore After Reboot", "Uses BootReceiver when permitted", settings.autoStartOnBoot, { v -> onUpdateSettings { it.copy(autoStartOnBoot = v) } }, "switch_auto_boot")
                 }
             }
         }
@@ -290,28 +302,13 @@ private fun ToggleSettingRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-        ) {
-            Text(
-                text = title,
-                fontFamily = BodyFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = TextPrimary,
-            )
-            Text(
-                text = subtitle,
-                fontFamily = BodyFontFamily,
-                fontSize = 12.sp,
-                color = TextSecondary,
-            )
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+            Text(subtitle, fontFamily = BodyFontFamily, fontSize = 12.sp, color = TextSecondary)
         }
         Switch(
             checked = checked,

@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Dashboard
@@ -53,7 +53,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.overlay.IslandStateBridge
 import com.example.ui.LockCompanionActivity
 import com.example.ui.StudioViewModel
 import com.example.ui.screens.HomeStudioScreen
@@ -85,22 +84,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
-            val cutout = insets.displayCutout
             val androidCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 view.rootWindowInsets?.displayCutout
             } else {
                 null
             }
-            val density = resources.displayMetrics.density
-            val screenWidth = resources.displayMetrics.widthPixels
-            val metrics = IslandStateBridge.detectCutoutMetrics(
-                cutout = androidCutout ?: cutout?.let { null },
-                screenWidthPx = screenWidth,
-                density = density,
-            )
-            if (metrics.detected) {
-                viewModel.updateCutoutMetrics(metrics)
-            }
+            viewModel.refreshCutoutMetrics(androidCutout)
             insets
         }
 
@@ -109,6 +98,16 @@ class MainActivity : ComponentActivity() {
                 AuraIslandStudioApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val androidCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.decorView.rootWindowInsets?.displayCutout
+        } else {
+            null
+        }
+        viewModel.refreshCutoutMetrics(androidCutout)
     }
 }
 
@@ -128,6 +127,12 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
     val unlockTrigger by viewModel.unlockTrigger.collectAsStateWithLifecycle()
     val timerSeconds by viewModel.timerSeconds.collectAsStateWithLifecycle()
     val isTimerRunning by viewModel.isTimerRunning.collectAsStateWithLifecycle()
+    val stopwatchSeconds by viewModel.stopwatchSeconds.collectAsStateWithLifecycle()
+    val isStopwatchRunning by viewModel.isStopwatchRunning.collectAsStateWithLifecycle()
+    val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
+    val bluetoothLabel by viewModel.bluetoothLabel.collectAsStateWithLifecycle()
+    val notificationPayload by viewModel.notificationPayload.collectAsStateWithLifecycle()
+    val callAccepted by viewModel.callAccepted.collectAsStateWithLifecycle()
     val isMusicPlaying by viewModel.isMusicPlaying.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
@@ -140,7 +145,6 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
         viewModel.refreshPermissions()
     }
 
-    // Refresh permissions whenever user returns from system settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -189,27 +193,14 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            NavigationBar(
-                containerColor = SurfaceCharcoal,
-                tonalElevation = 0.dp,
-            ) {
+            NavigationBar(containerColor = SurfaceCharcoal, tonalElevation = 0.dp) {
                 tabs.forEachIndexed { index, tab ->
                     val selected = selectedTab == index
                     NavigationBarItem(
                         selected = selected,
                         onClick = { selectedTab = index },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                fontFamily = BodyFontFamily,
-                            )
-                        },
+                        icon = { Icon(if (selected) tab.selectedIcon else tab.unselectedIcon, contentDescription = tab.label) },
+                        label = { Text(tab.label, fontFamily = BodyFontFamily) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = AzureAccent,
                             selectedTextColor = TextPrimary,
@@ -223,11 +214,7 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
             }
         },
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             Crossfade(targetState = selectedTab, label = "tabCrossfade") { tabIndex ->
                 when (tabIndex) {
                     0 -> HomeStudioScreen(
@@ -240,14 +227,26 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
                         unlockTrigger = unlockTrigger,
                         timerSeconds = timerSeconds,
                         isTimerRunning = isTimerRunning,
+                        stopwatchSeconds = stopwatchSeconds,
+                        isStopwatchRunning = isStopwatchRunning,
+                        recordingSeconds = recordingSeconds,
+                        bluetoothLabel = bluetoothLabel,
+                        notificationPayload = notificationPayload,
+                        callAccepted = callAccepted,
                         isMusicPlaying = isMusicPlaying,
                         onToggleIsland = { viewModel.toggleIslandService() },
+                        onRestartIsland = { viewModel.restartIslandService() },
                         onOpenLockPreview = openLockPreview,
                         onTriggerMode = { viewModel.triggerActivityMode(it) },
                         onToggleExpand = { viewModel.toggleExpanded() },
                         onToggleMusicPlay = { viewModel.toggleMusicPlaying() },
                         onToggleTimer = { viewModel.toggleTimerRunning() },
                         onResetTimer = { viewModel.resetTimer() },
+                        onToggleStopwatch = { viewModel.toggleStopwatchRunning() },
+                        onResetStopwatch = { viewModel.resetStopwatch() },
+                        onAcceptCall = { viewModel.acceptCall() },
+                        onEndCall = { viewModel.endCall() },
+                        onStopRecording = { viewModel.stopRecording() },
                     )
                     1 -> PositionScreen(
                         settings = settings,
@@ -258,6 +257,12 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
                         unlockTrigger = unlockTrigger,
                         timerSeconds = timerSeconds,
                         isTimerRunning = isTimerRunning,
+                        stopwatchSeconds = stopwatchSeconds,
+                        isStopwatchRunning = isStopwatchRunning,
+                        recordingSeconds = recordingSeconds,
+                        bluetoothLabel = bluetoothLabel,
+                        notificationPayload = notificationPayload,
+                        callAccepted = callAccepted,
                         isMusicPlaying = isMusicPlaying,
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onAutoDetectCutout = { viewModel.applyAutoDetectedCutout() },
@@ -266,6 +271,11 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
                         onToggleMusicPlay = { viewModel.toggleMusicPlaying() },
                         onToggleTimer = { viewModel.toggleTimerRunning() },
                         onResetTimer = { viewModel.resetTimer() },
+                        onToggleStopwatch = { viewModel.toggleStopwatchRunning() },
+                        onResetStopwatch = { viewModel.resetStopwatch() },
+                        onAcceptCall = { viewModel.acceptCall() },
+                        onEndCall = { viewModel.endCall() },
+                        onStopRecording = { viewModel.stopRecording() },
                     )
                     2 -> StatusBarScreen(
                         settings = settings,
@@ -275,6 +285,8 @@ private fun AuraIslandStudioApp(viewModel: StudioViewModel) {
                     3 -> SetupScreen(
                         hasOverlayPermission = hasOverlayPermission,
                         hasNotificationPermission = hasNotificationPermission,
+                        launcherIconVisible = settings.launcherIconVisible,
+                        onToggleLauncherIcon = { viewModel.setLauncherIconVisible(it) },
                         onRequestOverlayPermission = { viewModel.openOverlayPermissionSettings() },
                         onRequestNotificationPermission = requestNotifications,
                         onOpenLockPreview = openLockPreview,

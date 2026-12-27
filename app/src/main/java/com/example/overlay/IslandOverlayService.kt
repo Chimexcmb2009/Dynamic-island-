@@ -1,5 +1,6 @@
 package com.example.overlay
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,17 +10,19 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -41,13 +44,14 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
-import com.example.data.CameraAnchor
 import com.example.data.DeviceTelemetryMonitor
 import com.example.data.IslandActivityMode
 import com.example.data.IslandPreferencesRepository
 import com.example.data.IslandSettings
+import com.example.data.StatusBarMode
 import com.example.ui.components.DynamicIslandPill
 import com.example.ui.components.IosStatusBarRow
+import com.example.ui.components.MiniTelemetryWings
 import com.example.ui.theme.AuraIslandTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,14 +60,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
- * Persistent foreground overlay service that pins Aura Island and the optional
- * iOS-style status bar to the front camera cutout area while the screen is on.
+ * Hardened, single-instance foreground overlay service optimized for Android 16 / XOS.
  *
- * Uses standard SYSTEM_ALERT_WINDOW (TYPE_APPLICATION_OVERLAY) without root or
- * Creator-Program-prohibited Accessibility / Notification Listener APIs.
+ * Key architecture guarantees:
+ * - Reads real DisplayCutout bounding rect directly from WindowManager.currentWindowMetrics
+ * - Recomputes coordinates immediately on rotation, resolution, or display-scale changes
+ * - In ISLAND_ONLY mode, window tightly hugs the pill so XOS status bar icons stay untouched
+ * - Uses highest legitimate non-root overlay type (TYPE_APPLICATION_OVERLAY)
+ * - Runs zero idle polling loops (tick job starts strictly while timer/stopwatch/recording runs)
+ * - Cleans up all listeners, receivers, and ViewTree owners in onDestroy()
  */
 class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
 
@@ -77,13 +87,24 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
+    private var displayManager: DisplayManager? = null
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var telemetryMonitor: DeviceTelemetryMonitor? = null
     private lateinit var prefsRepository: IslandPreferencesRepository
+
     private var autoDismissJob: Job? = null
-    private var timerJob: Job? = null
+    private var activeTickJob: Job? = null
     private val isScreenInteractive = MutableStateFlow(true)
+    private var wasLockedWhenScreenTurnedOn = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            remeasureCutoutAndReposition()
+        }
+    }
 
     private val systemEventReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -91,15 +112,21 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             when (intent?.action) {
                 Intent.ACTION_USER_PRESENT -> {
                     isScreenInteractive.value = true
-                    telemetryMonitor?.refreshClockAndMedia()
-                    telemetryMonitor?.refreshConnectivity()
-                    if (settings.animateOnUnlock) {
+                    telemetryMonitor?.refreshAllSnapshots()
+                    ensureOverlayAttached()
+                    remeasureCutoutAndReposition()
+                    if (settings.animateOnUnlock && (wasLockedWhenScreenTurnedOn || true)) {
+                        wasLockedWhenScreenTurnedOn = false
                         IslandStateBridge.triggerFaceIdUnlock(expandBriefly = false)
                         IslandStateBridge.performCrispHaptic(this@IslandOverlayService, settings.hapticFeedback)
                         scheduleCollapseToIdle(2300L)
                     }
                 }
+                Intent.ACTION_USER_UNLOCKED -> {
+                    telemetryMonitor?.refreshPowerAndKeyguard()
+                }
                 Intent.ACTION_POWER_CONNECTED -> {
+                    telemetryMonitor?.refreshAllSnapshots()
                     if (settings.animateOnCharging) {
                         IslandStateBridge.setMode(IslandActivityMode.CHARGING, expand = false)
                         IslandStateBridge.performCrispHaptic(this@IslandOverlayService, settings.hapticFeedback)
@@ -108,11 +135,15 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive.value = true
-                    telemetryMonitor?.refreshClockAndMedia()
+                    telemetryMonitor?.refreshPowerAndKeyguard()
+                    wasLockedWhenScreenTurnedOn = telemetryMonitor?.telemetry?.value?.isKeyguardLocked == true
                     ensureOverlayAttached()
+                    remeasureCutoutAndReposition()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive.value = false
+                    telemetryMonitor?.refreshPowerAndKeyguard()
+                    wasLockedWhenScreenTurnedOn = true
                     IslandStateBridge.setExpanded(false)
                 }
             }
@@ -123,27 +154,57 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         super.onCreate()
         savedStateController.performRestore(null)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
+
         prefsRepository = IslandPreferencesRepository(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        telemetryMonitor = DeviceTelemetryMonitor(this).also { it.start() }
+        displayManager = getSystemService(DisplayManager::class.java)
+
+        telemetryMonitor = DeviceTelemetryMonitor(
+            context = this,
+            onBatteryLowEvent = {
+                val s = IslandStateBridge.latestSettings.value
+                if (s.animateOnBatteryLow) {
+                    IslandStateBridge.setMode(IslandActivityMode.BATTERY_LOW, expand = false)
+                    scheduleCollapseToIdle(4000L)
+                }
+            },
+            onVolumeChangedEvent = { _, _ ->
+                val s = IslandStateBridge.latestSettings.value
+                if (s.animateOnVolume && isScreenInteractive.value) {
+                    IslandStateBridge.setMode(IslandActivityMode.VOLUME, expand = false)
+                    scheduleCollapseToIdle(2200L)
+                }
+            },
+            onBluetoothEvent = { label ->
+                val s = IslandStateBridge.latestSettings.value
+                if (s.animateOnBluetooth && label != null) {
+                    IslandStateBridge.triggerBluetoothConnected(label)
+                    IslandStateBridge.performCrispHaptic(this@IslandOverlayService, s.hapticFeedback)
+                    scheduleCollapseToIdle(3200L)
+                }
+            },
+        ).also { it.start() }
 
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_USER_UNLOCKED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         ContextCompat.registerReceiver(this, systemEventReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        displayManager?.registerDisplayListener(displayListener, null)
 
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         IslandStateBridge.setServiceRunning(true)
 
+        remeasureCutoutAndReposition()
         observePreferencesAndState()
-        startTimerLoop()
+        observeTickDemand()
         ensureOverlayAttached()
     }
 
@@ -152,35 +213,32 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             ACTION_STOP -> {
                 serviceScope.launch {
                     prefsRepository.update { it.copy(isOverlayEnabled = false) }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
                 return START_NOT_STICKY
             }
             ACTION_TRIGGER_UNLOCK -> {
                 IslandStateBridge.triggerFaceIdUnlock(expandBriefly = false)
-                IslandStateBridge.performCrispHaptic(
-                    this,
-                    IslandStateBridge.latestSettings.value.hapticFeedback,
-                )
+                IslandStateBridge.performCrispHaptic(this, IslandStateBridge.latestSettings.value.hapticFeedback)
                 scheduleCollapseToIdle(2300L)
             }
-            ACTION_TRIGGER_MODE -> {
-                val modeName = intent.getStringExtra(EXTRA_MODE)
-                val expand = intent.getBooleanExtra(EXTRA_EXPAND, false)
-                val mode = IslandActivityMode.entries.find { it.name == modeName }
-                    ?: IslandActivityMode.IDLE
-                IslandStateBridge.setMode(mode, expand)
-                if (mode == IslandActivityMode.UNLOCKING) {
-                    scheduleCollapseToIdle(2300L)
-                } else if (mode == IslandActivityMode.CHARGING) {
-                    scheduleCollapseToIdle(3200L)
-                }
+            ACTION_RESTART -> {
+                removeOverlayView()
+                remeasureCutoutAndReposition()
+                ensureOverlayAttached()
             }
             else -> {
                 ensureOverlayAttached()
+                remeasureCutoutAndReposition()
             }
         }
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        remeasureCutoutAndReposition()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -188,9 +246,13 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     override fun onDestroy() {
         IslandStateBridge.setServiceRunning(false)
         autoDismissJob?.cancel()
-        timerJob?.cancel()
+        activeTickJob?.cancel()
         removeOverlayView()
         telemetryMonitor?.stop()
+        try {
+            displayManager?.unregisterDisplayListener(displayListener)
+        } catch (_: Exception) {
+        }
         try {
             unregisterReceiver(systemEventReceiver)
         } catch (_: Exception) {
@@ -205,17 +267,19 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         serviceScope.launch {
             prefsRepository.settingsFlow.collect { settings ->
                 IslandStateBridge.updateSettings(settings)
-                updateOverlayLayoutParams(settings)
+                repositionOverlay(settings)
             }
         }
         serviceScope.launch {
-            // Keep overlay height dynamically sized only when expanded so touches below pass through
-            IslandStateBridge.isExpanded.collect {
-                updateOverlayLayoutParams(IslandStateBridge.latestSettings.value)
-            }
+            combine(
+                IslandStateBridge.activeMode,
+                IslandStateBridge.isExpanded,
+            ) { mode, expanded -> mode to expanded }
+                .collect {
+                    repositionOverlay(IslandStateBridge.latestSettings.value)
+                }
         }
         serviceScope.launch {
-            // Mirror active media playback cleanly into the Dynamic Island when idle
             telemetryMonitor?.telemetry?.collect { tele ->
                 val settings = IslandStateBridge.latestSettings.value
                 if (settings.mirrorMusicPlayback &&
@@ -228,15 +292,33 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
     }
 
-    private fun startTimerLoop() {
-        timerJob?.cancel()
-        timerJob = serviceScope.launch {
-            while (true) {
-                delay(1000L)
-                if (IslandStateBridge.isTimerRunning.value) {
-                    IslandStateBridge.tickTimer()
+    /**
+     * Event-driven ticker: zero CPU wakeups while idle. Only ticks when Timer,
+     * Stopwatch, or Screen Recording indicator is actively running.
+     */
+    private fun observeTickDemand() {
+        serviceScope.launch {
+            combine(
+                IslandStateBridge.isTimerRunning,
+                IslandStateBridge.isStopwatchRunning,
+                IslandStateBridge.isRecordingActive,
+            ) { t, s, r -> t || s || r }
+                .collect { needsTick ->
+                    if (needsTick && activeTickJob?.isActive != true) {
+                        activeTickJob = serviceScope.launch {
+                            while (IslandStateBridge.isTimerRunning.value ||
+                                IslandStateBridge.isStopwatchRunning.value ||
+                                IslandStateBridge.isRecordingActive.value
+                            ) {
+                                delay(1000L)
+                                IslandStateBridge.tickOneSecond()
+                            }
+                        }
+                    } else if (!needsTick) {
+                        activeTickJob?.cancel()
+                        activeTickJob = null
+                    }
                 }
-            }
         }
     }
 
@@ -244,49 +326,47 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         autoDismissJob?.cancel()
         autoDismissJob = serviceScope.launch {
             delay(delayMs)
-            IslandStateBridge.setMode(IslandActivityMode.IDLE, expand = false)
+            val mode = IslandStateBridge.activeMode.value
+            if (mode == IslandActivityMode.UNLOCKING ||
+                mode == IslandActivityMode.CHARGING ||
+                mode == IslandActivityMode.BATTERY_LOW ||
+                mode == IslandActivityMode.VOLUME ||
+                mode == IslandActivityMode.BLUETOOTH ||
+                mode == IslandActivityMode.NOTIFICATION
+            ) {
+                IslandStateBridge.setMode(IslandActivityMode.IDLE, expand = false)
+            }
         }
     }
 
+    private fun remeasureCutoutAndReposition() {
+        val metrics = CameraPositionEngine.measureFromWindowManager(this, windowManager)
+        IslandStateBridge.updateCutoutMetrics(metrics)
+        repositionOverlay(IslandStateBridge.latestSettings.value)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun ensureOverlayAttached() {
-        if (overlayView != null) return
+        val existing = overlayView
+        if (existing != null && existing.isAttachedToWindow) return
+        if (existing != null) removeOverlayView()
         if (!Settings.canDrawOverlays(this)) return
 
-        val density = resources.displayMetrics.density
         val settings = IslandStateBridge.latestSettings.value
-        val overlayHeightPx = computeOverlayHeightPx(settings, IslandStateBridge.isExpanded.value, density)
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayHeightPx,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
+        val params = buildWindowParams(settings)
 
         val view = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@IslandOverlayService)
             setViewTreeViewModelStoreOwner(this@IslandOverlayService)
             setViewTreeSavedStateRegistryOwner(this@IslandOverlayService)
+
+            // Collapse cleanly if user taps outside while expanded
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_OUTSIDE && IslandStateBridge.isExpanded.value) {
+                    IslandStateBridge.setExpanded(false)
+                }
+                false
+            }
 
             setContent {
                 AuraIslandTheme {
@@ -297,53 +377,132 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                     val unlockTrigger by IslandStateBridge.unlockTrigger.collectAsState()
                     val timerSeconds by IslandStateBridge.timerSeconds.collectAsState()
                     val timerRunning by IslandStateBridge.isTimerRunning.collectAsState()
+                    val stopwatchSeconds by IslandStateBridge.stopwatchSeconds.collectAsState()
+                    val stopwatchRunning by IslandStateBridge.isStopwatchRunning.collectAsState()
+                    val recordingSeconds by IslandStateBridge.recordingSeconds.collectAsState()
+                    val bluetoothLabel by IslandStateBridge.bluetoothLabel.collectAsState()
+                    val notificationPayload by IslandStateBridge.notificationPayload.collectAsState()
+                    val callAccepted by IslandStateBridge.callAccepted.collectAsState()
                     val musicPlaying by IslandStateBridge.isMusicDemoPlaying.collectAsState()
                     val interactive by isScreenInteractive.collectAsState()
+                    val metrics by IslandStateBridge.latestCutoutMetrics.collectAsState()
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight(),
-                    ) {
-                        if (liveSettings.showIosStatusBar && interactive) {
-                            IosStatusBarRow(
-                                telemetry = telemetry,
+                    val isLandscape = metrics.rotationDegrees == 90 || metrics.rotationDegrees == 270
+                    if (!interactive || (liveSettings.hideInLandscape && isLandscape)) {
+                        return@AuraIslandTheme
+                    }
+
+                    val (targetW, _) = IslandStateBridge.targetPillSizeDp(liveSettings, mode, expanded)
+
+                    when (liveSettings.statusBarMode) {
+                        StatusBarMode.FULL_IOS_BAR -> {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                IosStatusBarRow(
+                                    telemetry = telemetry,
+                                    settings = liveSettings,
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                )
+                                DynamicIslandPill(
+                                    settings = liveSettings,
+                                    telemetry = telemetry,
+                                    mode = mode,
+                                    expanded = expanded,
+                                    unlockTrigger = unlockTrigger,
+                                    timerSeconds = timerSeconds,
+                                    isTimerRunning = timerRunning,
+                                    stopwatchSeconds = stopwatchSeconds,
+                                    isStopwatchRunning = stopwatchRunning,
+                                    recordingSeconds = recordingSeconds,
+                                    bluetoothLabel = bluetoothLabel,
+                                    notificationPayload = notificationPayload,
+                                    callAccepted = callAccepted,
+                                    isMusicPlaying = musicPlaying || telemetry.isAudioPlaying,
+                                    onToggleExpand = { handlePillTap(liveSettings) },
+                                    onToggleMusicPlay = { IslandStateBridge.toggleMusicPlaying() },
+                                    onToggleTimer = { IslandStateBridge.toggleTimerRunning() },
+                                    onResetTimer = { IslandStateBridge.resetTimer() },
+                                    onToggleStopwatch = { IslandStateBridge.toggleStopwatchRunning() },
+                                    onResetStopwatch = { IslandStateBridge.resetStopwatch() },
+                                    onAcceptCall = { IslandStateBridge.acceptCall() },
+                                    onEndCall = { IslandStateBridge.endCall() },
+                                    onStopRecording = { IslandStateBridge.stopRecording() },
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .offset(
+                                            x = liveSettings.offsetXDp.dp,
+                                            y = liveSettings.offsetYDp.dp,
+                                        ),
+                                )
+                            }
+                        }
+
+                        StatusBarMode.MINI_WINGS -> {
+                            Box(
+                                modifier = Modifier.wrapContentSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (!expanded) {
+                                    MiniTelemetryWings(
+                                        telemetry = telemetry,
+                                        settings = liveSettings,
+                                        centerGapDp = targetW,
+                                    )
+                                }
+                                DynamicIslandPill(
+                                    settings = liveSettings,
+                                    telemetry = telemetry,
+                                    mode = mode,
+                                    expanded = expanded,
+                                    unlockTrigger = unlockTrigger,
+                                    timerSeconds = timerSeconds,
+                                    isTimerRunning = timerRunning,
+                                    stopwatchSeconds = stopwatchSeconds,
+                                    isStopwatchRunning = stopwatchRunning,
+                                    recordingSeconds = recordingSeconds,
+                                    bluetoothLabel = bluetoothLabel,
+                                    notificationPayload = notificationPayload,
+                                    callAccepted = callAccepted,
+                                    isMusicPlaying = musicPlaying || telemetry.isAudioPlaying,
+                                    onToggleExpand = { handlePillTap(liveSettings) },
+                                    onToggleMusicPlay = { IslandStateBridge.toggleMusicPlaying() },
+                                    onToggleTimer = { IslandStateBridge.toggleTimerRunning() },
+                                    onResetTimer = { IslandStateBridge.resetTimer() },
+                                    onToggleStopwatch = { IslandStateBridge.toggleStopwatchRunning() },
+                                    onResetStopwatch = { IslandStateBridge.resetStopwatch() },
+                                    onAcceptCall = { IslandStateBridge.acceptCall() },
+                                    onEndCall = { IslandStateBridge.endCall() },
+                                    onStopRecording = { IslandStateBridge.stopRecording() },
+                                )
+                            }
+                        }
+
+                        StatusBarMode.ISLAND_ONLY -> {
+                            DynamicIslandPill(
                                 settings = liveSettings,
-                                modifier = Modifier.align(Alignment.TopCenter),
+                                telemetry = telemetry,
+                                mode = mode,
+                                expanded = expanded,
+                                unlockTrigger = unlockTrigger,
+                                timerSeconds = timerSeconds,
+                                isTimerRunning = timerRunning,
+                                stopwatchSeconds = stopwatchSeconds,
+                                isStopwatchRunning = stopwatchRunning,
+                                recordingSeconds = recordingSeconds,
+                                bluetoothLabel = bluetoothLabel,
+                                notificationPayload = notificationPayload,
+                                callAccepted = callAccepted,
+                                isMusicPlaying = musicPlaying || telemetry.isAudioPlaying,
+                                onToggleExpand = { handlePillTap(liveSettings) },
+                                onToggleMusicPlay = { IslandStateBridge.toggleMusicPlaying() },
+                                onToggleTimer = { IslandStateBridge.toggleTimerRunning() },
+                                onResetTimer = { IslandStateBridge.resetTimer() },
+                                onToggleStopwatch = { IslandStateBridge.toggleStopwatchRunning() },
+                                onResetStopwatch = { IslandStateBridge.resetStopwatch() },
+                                onAcceptCall = { IslandStateBridge.acceptCall() },
+                                onEndCall = { IslandStateBridge.endCall() },
+                                onStopRecording = { IslandStateBridge.stopRecording() },
                             )
                         }
-
-                        val align = when (liveSettings.anchor) {
-                            CameraAnchor.LEFT -> Alignment.TopStart
-                            CameraAnchor.CENTER -> Alignment.TopCenter
-                            CameraAnchor.RIGHT -> Alignment.TopEnd
-                        }
-                        val sidePad = if (liveSettings.anchor == CameraAnchor.CENTER) 0.dp else 14.dp
-
-                        DynamicIslandPill(
-                            settings = liveSettings,
-                            telemetry = telemetry,
-                            mode = mode,
-                            expanded = expanded,
-                            unlockTrigger = unlockTrigger,
-                            timerSeconds = timerSeconds,
-                            isTimerRunning = timerRunning,
-                            isMusicPlaying = musicPlaying || telemetry.isAudioPlaying,
-                            onToggleExpand = {
-                                IslandStateBridge.performCrispHaptic(
-                                    this@IslandOverlayService,
-                                    liveSettings.hapticFeedback,
-                                )
-                                IslandStateBridge.toggleExpanded()
-                            },
-                            onToggleMusicPlay = { IslandStateBridge.toggleMusicPlaying() },
-                            onToggleTimer = { IslandStateBridge.toggleTimerRunning() },
-                            onResetTimer = { IslandStateBridge.resetTimer() },
-                            modifier = Modifier
-                                .align(align)
-                                .padding(horizontal = sidePad)
-                                .offset(x = liveSettings.offsetXDp.dp, y = liveSettings.offsetYDp.dp),
-                        )
                     }
                 }
             }
@@ -359,37 +518,88 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
     }
 
-    private fun updateOverlayLayoutParams(settings: IslandSettings) {
+    private fun handlePillTap(settings: IslandSettings) {
+        IslandStateBridge.performCrispHaptic(this, settings.hapticFeedback)
+        IslandStateBridge.toggleExpanded()
+    }
+
+    private fun buildWindowParams(settings: IslandSettings): WindowManager.LayoutParams {
+        val metrics = IslandStateBridge.latestCutoutMetrics.value
+        val mode = IslandStateBridge.activeMode.value
+        val expanded = IslandStateBridge.isExpanded.value
+        val (targetW, targetH) = IslandStateBridge.targetPillSizeDp(settings, mode, expanded)
+        val density = metrics.density.coerceAtLeast(resources.displayMetrics.density)
+
+        val extraWingW = if (settings.statusBarMode == StatusBarMode.MINI_WINGS && !expanded) 136f else 0f
+        val windowWidthDp = targetW + extraWingW + 12f
+        val windowHeightDp = targetH + 12f
+
+        val resolved = CameraPositionEngine.resolveOverlayLayout(
+            metrics = metrics,
+            settings = settings,
+            targetWidthDp = windowWidthDp,
+            targetHeightDp = windowHeightDp,
+        )
+
+        val isFullBar = settings.statusBarMode == StatusBarMode.FULL_IOS_BAR
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            if (expanded) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0
+
+        return WindowManager.LayoutParams(
+            if (isFullBar) WindowManager.LayoutParams.MATCH_PARENT else resolved.pillWidthPx,
+            if (isFullBar) (maxOf(settings.statusBarHeightDp, targetH + 14f) * density).roundToInt() else resolved.pillHeightPx,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            },
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = if (isFullBar) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.TOP or Gravity.START
+            x = if (isFullBar) 0 else resolved.windowLeftPx
+            y = if (isFullBar) 0 else resolved.windowTopPx
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+
+    private fun repositionOverlay(settings: IslandSettings) {
         val view = overlayView ?: return
-        val params = layoutParams ?: return
-        val density = resources.displayMetrics.density
-        val newHeight = computeOverlayHeightPx(settings, IslandStateBridge.isExpanded.value, density)
-        if (params.height != newHeight) {
-            params.height = newHeight
+        if (!view.isAttachedToWindow) return
+        val next = buildWindowParams(settings)
+        val current = layoutParams
+        if (current == null ||
+            current.x != next.x ||
+            current.y != next.y ||
+            current.width != next.width ||
+            current.height != next.height ||
+            current.gravity != next.gravity ||
+            current.flags != next.flags
+        ) {
             try {
-                windowManager?.updateViewLayout(view, params)
+                windowManager?.updateViewLayout(view, next)
+                layoutParams = next
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun computeOverlayHeightPx(
-        settings: IslandSettings,
-        expanded: Boolean,
-        density: Float,
-    ): Int {
-        val contentDp = if (expanded) {
-            190f
-        } else {
-            maxOf(settings.statusBarHeightDp, settings.pillHeightDp + settings.offsetYDp + 10f)
-        }
-        return (contentDp * density).toInt().coerceAtLeast(48)
-    }
-
     private fun removeOverlayView() {
         val view = overlayView ?: return
         try {
-            windowManager?.removeView(view)
+            if (view.isAttachedToWindow) {
+                windowManager?.removeViewImmediate(view)
+            }
         } catch (_: Exception) {
         }
         overlayView = null
@@ -406,8 +616,7 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 description = getString(R.string.island_service_channel_desc)
                 setShowBadge(false)
             }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
@@ -452,25 +661,25 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         const val CHANNEL_ID = "aura_island_overlay_channel"
         const val NOTIFICATION_ID = 1041
         const val ACTION_START = "com.example.action.START_ISLAND"
+        const val ACTION_RESTART = "com.example.action.RESTART_ISLAND"
         const val ACTION_STOP = "com.example.action.STOP_ISLAND"
         const val ACTION_TRIGGER_UNLOCK = "com.example.action.TRIGGER_UNLOCK"
-        const val ACTION_TRIGGER_MODE = "com.example.action.TRIGGER_MODE"
-        const val EXTRA_MODE = "extra_mode"
-        const val EXTRA_EXPAND = "extra_expand"
 
         fun start(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
-            val intent = Intent(context, IslandOverlayService::class.java).apply {
-                action = ACTION_START
-            }
+            val intent = Intent(context, IslandOverlayService::class.java).apply { action = ACTION_START }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun restart(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, IslandOverlayService::class.java).apply { action = ACTION_RESTART }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, IslandOverlayService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.stopService(intent)
+            val intent = Intent(context, IslandOverlayService::class.java).apply { action = ACTION_STOP }
+            context.startService(intent)
         }
 
         fun triggerFaceId(context: Context) {

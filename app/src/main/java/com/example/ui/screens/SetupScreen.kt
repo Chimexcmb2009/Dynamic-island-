@@ -29,15 +29,17 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,14 +71,19 @@ import com.example.ui.theme.TextSecondary
 fun SetupScreen(
     hasOverlayPermission: Boolean,
     hasNotificationPermission: Boolean,
+    launcherIconVisible: Boolean,
+    onToggleLauncherIcon: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenLockPreview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
-    val shortcutComponent = "${context.packageName}/com.example.overlay.LaunchIslandActivity"
+    var copiedKey by remember { mutableStateOf<String?>(null) }
+
+    val startComponent = "${context.packageName}/com.example.overlay.LaunchIslandActivity"
+    val stopComponent = "${context.packageName}/com.example.overlay.StopIslandActivity"
+    val settingsComponent = "${context.packageName}/com.example.MainActivity"
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -86,37 +93,37 @@ fun SetupScreen(
         item {
             Column {
                 Text(
-                    text = "Non-Root Setup",
+                    text = "Setup & System Guide",
                     style = MaterialTheme.typography.displaySmall,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "Permissions, keep-alive tips & Activity Launcher",
+                    text = "Infinix X6895 / Android 16 / XOS non-root checklist",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
             }
         }
 
-        // Permission checklist cards
+        // Permissions & Keep-Alive
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PermissionCard(
                     title = "Display Over Other Apps",
-                    subtitle = "Required to pin Aura Island & iOS status bar around your front camera.",
+                    subtitle = "Grants TYPE_APPLICATION_OVERLAY (highest non-root overlay priority).",
                     icon = Icons.Rounded.Layers,
                     granted = hasOverlayPermission,
-                    buttonText = if (hasOverlayPermission) "Manage" else "Allow Overlay",
+                    buttonText = if (hasOverlayPermission) "Manage" else "Allow",
                     onClick = onRequestOverlayPermission,
                     testTag = "setup_overlay_permission_button",
                 )
 
                 PermissionCard(
-                    title = "Persistent Service Alerts",
-                    subtitle = "Keeps Android from closing the island while the screen stays on.",
+                    title = "Foreground Service Alert",
+                    subtitle = "Keeps Android 16 / XOS from terminating the active island service.",
                     icon = Icons.Rounded.NotificationsActive,
                     granted = hasNotificationPermission,
-                    buttonText = if (hasNotificationPermission) "Allowed" else "Allow Alerts",
+                    buttonText = if (hasNotificationPermission) "Allowed" else "Allow",
                     onClick = onRequestNotificationPermission,
                     testTag = "setup_notification_permission_button",
                 )
@@ -143,19 +150,8 @@ fun SetupScreen(
                             Icon(Icons.Rounded.BatterySaver, contentDescription = null, tint = AzureAccent)
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Battery Keep-Alive",
-                                fontFamily = DisplayFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = TextPrimary,
-                            )
-                            Text(
-                                text = "Set Battery Usage to Unrestricted in App Info.",
-                                fontFamily = BodyFontFamily,
-                                fontSize = 12.sp,
-                                color = TextSecondary,
-                            )
+                            Text("XOS Battery Unrestricted", fontFamily = DisplayFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                            Text("In App Info → Battery, choose Unrestricted & lock in Recents.", fontFamily = BodyFontFamily, fontSize = 12.sp, color = TextSecondary)
                         }
                         OutlinedButton(
                             onClick = {
@@ -177,7 +173,44 @@ fun SetupScreen(
             }
         }
 
-        // Activity Launcher direct shortcut card
+        // Toggleable Home-Screen Launcher Icon
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SurfaceCharcoal,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = TextPrimary)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show Home-Screen Icon", fontFamily = DisplayFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                        Text("Turn off to hide from launcher while keeping Activity Launcher access.", fontFamily = BodyFontFamily, fontSize = 12.sp, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = launcherIconVisible,
+                        onCheckedChange = onToggleLauncherIcon,
+                        modifier = Modifier.testTag("switch_launcher_icon"),
+                        colors = SwitchDefaults.colors(checkedThumbColor = TextPrimary, checkedTrackColor = EmeraldUnlock),
+                    )
+                }
+            }
+        }
+
+        // Activity Launcher Entrypoints
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -190,115 +223,108 @@ fun SetupScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.RocketLaunch, contentDescription = null, tint = AzureAccent, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "Activity Launcher Shortcut",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                        )
+                        Text("Activity Launcher Entrypoints", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     }
-                    Text(
-                        text = "Launch this exported activity directly from Activity Launcher or a shortcut tool to pin Aura Island immediately:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                    )
-                    Box(
+                    ComponentCopyRow(context, "Start Island", startComponent, copiedKey == "start") { copiedKey = "start" }
+                    ComponentCopyRow(context, "Stop Island", stopComponent, copiedKey == "stop") { copiedKey = "stop" }
+                    ComponentCopyRow(context, "Settings / Recovery", settingsComponent, copiedKey == "settings") { copiedKey = "settings" }
+                    OutlinedButton(
+                        onClick = onOpenLockPreview,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SurfaceElevated)
-                            .border(0.5.dp, BorderHairline, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .height(48.dp)
+                            .testTag("setup_lock_preview_button"),
                     ) {
-                        Text(
-                            text = shortcutComponent,
-                            fontFamily = BodyFontFamily,
-                            fontSize = 11.sp,
-                            color = TextPrimary,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Aura Island Activity", shortcutComponent))
-                                copied = true
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AzureAccent, contentColor = TextPrimary),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("copy_activity_name_button"),
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (copied) "Copied" else "Copy Component", fontSize = 13.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = onOpenLockPreview,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("setup_lock_preview_button"),
-                        ) {
-                            Icon(Icons.Rounded.LockClock, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Lock View", color = TextPrimary, fontSize = 13.sp)
-                        }
+                        Text("Open Lock-Screen Companion View", color = TextPrimary, fontSize = 13.sp)
                     }
                 }
             }
         }
 
-        // Honest Android non-root compatibility note
+        // Honest Android 16 + Infinix XOS Architectural Notes
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
                 color = SurfaceCharcoal,
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .border(0.75.dp, BorderHairline, RoundedCornerShape(22.dp))
                         .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = AmberGlow,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(20.dp),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Non-Root Android Behavior",
-                            fontFamily = DisplayFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = TextPrimary,
-                        )
-                        Text(
-                            text = "Aura Island uses the standard floating overlay window so it stays Creator Program–compliant without Accessibility or Notification Listener permissions. On Android 12+, the OS hides standard overlays on top of the system lock screen and does not allow non-root apps to overwrite the built-in SystemUI status bar inside system shades. Use Lock View to preview the OLED lock-screen island and Face ID animation anytime.",
-                            fontFamily = BodyFontFamily,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = TextSecondary,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = AmberGlow, modifier = Modifier.size(20.dp))
+                        Text("Android 16 & XOS Architecture Limits", fontFamily = DisplayFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
                     }
+                    Text(
+                        text = "• Overlay Layering: TYPE_APPLICATION_OVERLAY is the highest permitted non-root window type. System UI and XOS Dynamic Bar run on privileged system layers and render above third-party overlays. To avoid conflicts, disable XOS's built-in Dynamic Bar in Settings → Special Function → Dynamic Bar if present.",
+                        fontFamily = BodyFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = TextSecondary,
+                    )
+                    Text(
+                        text = "• Status Bar: Non-root apps cannot replace Android's genuine SystemUI status bar. Island Only mode (default) keeps the native XOS status bar intact without overlapping duplicates.",
+                        fontFamily = BodyFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = TextSecondary,
+                    )
+                    Text(
+                        text = "• Lock Screen & Face Unlock: Android 16 blocks standard overlays above the secure keyguard and does not expose private face-recognition hardware events. Our Face ID transition triggers on real keyguard unlock (ACTION_USER_PRESENT), and Lock View offers a dedicated showWhenLocked companion screen.",
+                        fontFamily = BodyFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = TextSecondary,
+                    )
                 }
             }
         }
 
         item { Spacer(modifier = Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun ComponentCopyRow(
+    context: Context,
+    label: String,
+    component: String,
+    isCopied: Boolean,
+    onCopied: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceElevated)
+            .border(0.5.dp, BorderHairline, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = AzureAccent)
+            Text(component, fontFamily = BodyFontFamily, fontSize = 10.sp, color = TextPrimary, maxLines = 2)
+        }
+        OutlinedButton(
+            onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(label, component))
+                onCopied()
+            },
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.height(48.dp),
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label component", tint = TextPrimary, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(if (isCopied) "Done" else "Copy", color = TextPrimary, fontSize = 11.sp)
+        }
     }
 }
 
@@ -332,28 +358,11 @@ private fun PermissionCard(
                     .background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (granted) Icons.Rounded.CheckCircle else icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(21.dp),
-                )
+                Icon(if (granted) Icons.Rounded.CheckCircle else icon, contentDescription = null, tint = accent, modifier = Modifier.size(21.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = TextPrimary,
-                )
-                Text(
-                    text = subtitle,
-                    fontFamily = BodyFontFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = TextSecondary,
-                )
+                Text(title, fontFamily = DisplayFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                Text(subtitle, fontFamily = BodyFontFamily, fontSize = 12.sp, lineHeight = 16.sp, color = TextSecondary)
             }
             Button(
                 onClick = onClick,
@@ -366,12 +375,7 @@ private fun PermissionCard(
                     .height(48.dp)
                     .testTag(testTag),
             ) {
-                Text(
-                    text = buttonText,
-                    fontFamily = BodyFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                )
+                Text(buttonText, fontFamily = BodyFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             }
         }
     }

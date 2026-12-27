@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,15 +34,18 @@ import com.example.R
 import com.example.data.CameraAnchor
 import com.example.data.DeviceTelemetry
 import com.example.data.IslandActivityMode
+import com.example.data.IslandNotificationPayload
 import com.example.data.IslandSettings
+import com.example.data.StatusBarMode
+import com.example.overlay.IslandStateBridge
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Interactive top smartphone bezel mockup showing live wallpaper, iOS status bar,
- * and Dynamic Island pill reacting in real time to every adjustment and trigger.
+ * Interactive smartphone preview showing how Aura Island behaves across
+ * Island-Only, Telemetry Wings, and Full Bar modes with real live telemetry.
  */
 @Composable
 fun PhonePreviewStage(
@@ -54,11 +56,22 @@ fun PhonePreviewStage(
     unlockTrigger: Int,
     timerSeconds: Int,
     isTimerRunning: Boolean,
+    stopwatchSeconds: Int = 0,
+    isStopwatchRunning: Boolean = false,
+    recordingSeconds: Int = 0,
+    bluetoothLabel: String = "Bluetooth Audio",
+    notificationPayload: IslandNotificationPayload = IslandNotificationPayload("Aura Island", "Active"),
+    callAccepted: Boolean = false,
     isMusicPlaying: Boolean,
     onToggleExpand: () -> Unit,
     onToggleMusicPlay: () -> Unit,
     onToggleTimer: () -> Unit,
     onResetTimer: () -> Unit,
+    onToggleStopwatch: () -> Unit = {},
+    onResetStopwatch: () -> Unit = {},
+    onAcceptCall: () -> Unit = {},
+    onEndCall: () -> Unit = {},
+    onStopRecording: () -> Unit = {},
     previewHeight: Dp = 248.dp,
     showLockClock: Boolean = true,
     modifier: Modifier = Modifier,
@@ -69,6 +82,7 @@ fun PhonePreviewStage(
 
     val outerShape = RoundedCornerShape(36.dp)
     val innerShape = RoundedCornerShape(30.dp)
+    val (targetW, _) = IslandStateBridge.targetPillSizeDp(settings, mode, expanded)
 
     Box(
         modifier = modifier
@@ -85,7 +99,7 @@ fun PhonePreviewStage(
             )
             .padding(6.dp)
             .semantics {
-                contentDescription = "Interactive smartphone preview showing Dynamic Island and iOS status bar"
+                contentDescription = "Interactive smartphone preview showing Dynamic Island and status bar"
             },
     ) {
         Box(
@@ -102,7 +116,6 @@ fun PhonePreviewStage(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Soft vignette for crisp legibility
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -117,41 +130,42 @@ fun PhonePreviewStage(
                     )
             )
 
-            // Optional lock-screen hero clock behind expanded island
             if (showLockClock && !expanded) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 26.dp),
+                        .padding(bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (telemetry.dateLabel.isNotBlank()) {
+                        Text(
+                            text = telemetry.dateLabel,
+                            color = TextPrimary.copy(alpha = 0.80f),
+                            fontFamily = DisplayFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                        )
+                    }
                     Text(
-                        text = telemetry.dateLabel,
-                        color = TextPrimary.copy(alpha = 0.80f),
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        text = if (settings.use24HourClock) telemetry.clock24Text else telemetry.clockText,
+                        text = (if (settings.use24HourClock) telemetry.clock24Text else telemetry.clockText)
+                            .ifBlank { "--:--" },
                         color = TextPrimary.copy(alpha = 0.94f),
                         fontFamily = DisplayFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 54.sp,
-                        lineHeight = 56.sp,
+                        fontSize = 52.sp,
+                        lineHeight = 54.sp,
                         letterSpacing = (-2).sp,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Tap the island to expand",
-                        color = TextSecondary.copy(alpha = 0.85f),
+                        text = "Tap the island to expand • ${settings.statusBarMode.label}",
+                        color = TextSecondary.copy(alpha = 0.88f),
                         fontSize = 11.sp,
                     )
                 }
             }
 
-            // Live iOS-style status bar strip
-            if (settings.showIosStatusBar) {
+            if (settings.statusBarMode == StatusBarMode.FULL_IOS_BAR) {
                 IosStatusBarRow(
                     telemetry = telemetry,
                     settings = settings,
@@ -159,38 +173,57 @@ fun PhonePreviewStage(
                 )
             }
 
-            // Dynamic Island pinned to camera cutout anchor
             val horizontalAlign = when (settings.anchor) {
                 CameraAnchor.LEFT -> Alignment.TopStart
                 CameraAnchor.CENTER -> Alignment.TopCenter
                 CameraAnchor.RIGHT -> Alignment.TopEnd
             }
 
-            val edgePad = when (settings.anchor) {
-                CameraAnchor.CENTER -> 0.dp
-                else -> 14.dp
-            }
+            val edgePad = if (settings.anchor == CameraAnchor.CENTER) 0.dp else 14.dp
+            val topPreviewOffset = (10f + settings.offsetYDp).coerceAtLeast(2f).dp
 
-            DynamicIslandPill(
-                settings = settings,
-                telemetry = telemetry,
-                mode = mode,
-                expanded = expanded,
-                unlockTrigger = unlockTrigger,
-                timerSeconds = timerSeconds,
-                isTimerRunning = isTimerRunning,
-                isMusicPlaying = isMusicPlaying,
-                onToggleExpand = onToggleExpand,
-                onToggleMusicPlay = onToggleMusicPlay,
-                onToggleTimer = onToggleTimer,
-                onResetTimer = onResetTimer,
+            Box(
                 modifier = Modifier
                     .align(horizontalAlign)
                     .padding(horizontal = edgePad)
-                    .offset(x = settings.offsetXDp.dp, y = settings.offsetYDp.dp),
-            )
+                    .offset(x = settings.offsetXDp.dp, y = topPreviewOffset),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (settings.statusBarMode == StatusBarMode.MINI_WINGS && !expanded) {
+                    MiniTelemetryWings(
+                        telemetry = telemetry,
+                        settings = settings,
+                        centerGapDp = targetW,
+                    )
+                }
 
-            // Bottom subtle hint strip when in expanded mode
+                DynamicIslandPill(
+                    settings = settings,
+                    telemetry = telemetry,
+                    mode = mode,
+                    expanded = expanded,
+                    unlockTrigger = unlockTrigger,
+                    timerSeconds = timerSeconds,
+                    isTimerRunning = isTimerRunning,
+                    stopwatchSeconds = stopwatchSeconds,
+                    isStopwatchRunning = isStopwatchRunning,
+                    recordingSeconds = recordingSeconds,
+                    bluetoothLabel = bluetoothLabel,
+                    notificationPayload = notificationPayload,
+                    callAccepted = callAccepted,
+                    isMusicPlaying = isMusicPlaying,
+                    onToggleExpand = onToggleExpand,
+                    onToggleMusicPlay = onToggleMusicPlay,
+                    onToggleTimer = onToggleTimer,
+                    onResetTimer = onResetTimer,
+                    onToggleStopwatch = onToggleStopwatch,
+                    onResetStopwatch = onResetStopwatch,
+                    onAcceptCall = onAcceptCall,
+                    onEndCall = onEndCall,
+                    onStopRecording = onStopRecording,
+                )
+            }
+
             if (expanded) {
                 Row(
                     modifier = Modifier
